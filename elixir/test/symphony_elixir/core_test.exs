@@ -8,6 +8,7 @@ defmodule SymphonyElixir.CoreTest do
       poll_interval_ms: nil,
       tracker_active_states: nil,
       tracker_terminal_states: nil,
+      tracker_labels: nil,
       codex_command: nil
     )
 
@@ -15,8 +16,12 @@ defmodule SymphonyElixir.CoreTest do
     assert config.polling.interval_ms == 30_000
     assert config.tracker.active_states == ["Todo", "In Progress"]
     assert config.tracker.terminal_states == ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
+    assert config.tracker.labels == []
     assert config.tracker.assignee == nil
     assert config.agent.max_turns == 20
+
+    write_workflow_file!(Workflow.workflow_file_path(), tracker_labels: ["autopilot", "urgent"])
+    assert Config.settings!().tracker.labels == ["autopilot", "urgent"]
 
     write_workflow_file!(Workflow.workflow_file_path(), poll_interval_ms: "invalid")
 

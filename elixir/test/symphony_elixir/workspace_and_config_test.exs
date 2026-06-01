@@ -429,6 +429,44 @@ defmodule SymphonyElixir.WorkspaceAndConfigTest do
     assert_receive {:fetch_issue_states_page, ^query, %{ids: ^second_batch_ids, first: 5, relationFirst: 50}}
   end
 
+  test "linear client omits the label filter when no labels are configured" do
+    graphql_fun = fn query, variables ->
+      send(self(), {:fetch_candidate_page, query, variables})
+
+      {:ok, %{"data" => %{"issues" => %{"nodes" => [], "pageInfo" => %{"hasNextPage" => false, "endCursor" => nil}}}}}
+    end
+
+    assert {:ok, []} =
+             Client.fetch_candidate_issues_for_test("proj-slug", ["Todo", "In Progress"], [], graphql_fun)
+
+    assert_receive {:fetch_candidate_page, query, variables}
+    assert query =~ "SymphonyLinearPoll"
+    refute query =~ "labels: {some:"
+    refute query =~ "$labelNames"
+    refute Map.has_key?(variables, :labelNames)
+    assert variables.projectSlug == "proj-slug"
+    assert variables.stateNames == ["Todo", "In Progress"]
+  end
+
+  test "linear client adds the label filter when labels are configured" do
+    graphql_fun = fn query, variables ->
+      send(self(), {:fetch_candidate_page, query, variables})
+
+      {:ok, %{"data" => %{"issues" => %{"nodes" => [], "pageInfo" => %{"hasNextPage" => false, "endCursor" => nil}}}}}
+    end
+
+    assert {:ok, []} =
+             Client.fetch_candidate_issues_for_test("proj-slug", ["Todo"], ["autopilot"], graphql_fun)
+
+    assert_receive {:fetch_candidate_page, query, variables}
+    assert query =~ "SymphonyLinearPoll"
+    assert query =~ "$labelNames: [String!]"
+    assert query =~ "labels: {some: {name: {in: $labelNames}}}"
+    assert variables.projectSlug == "proj-slug"
+    assert variables.stateNames == ["Todo"]
+    assert variables.labelNames == ["autopilot"]
+  end
+
   test "linear client logs response bodies for non-200 graphql responses" do
     log =
       ExUnit.CaptureLog.capture_log(fn ->

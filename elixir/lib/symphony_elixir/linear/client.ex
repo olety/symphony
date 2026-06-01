@@ -54,6 +54,51 @@ defmodule SymphonyElixir.Linear.Client do
   }
   """
 
+  @query_with_labels """
+  query SymphonyLinearPoll($projectSlug: String!, $stateNames: [String!]!, $labelNames: [String!], $first: Int!, $relationFirst: Int!, $after: String) {
+    issues(filter: {project: {slugId: {eq: $projectSlug}}, state: {name: {in: $stateNames}}, labels: {some: {name: {in: $labelNames}}}}, first: $first, after: $after) {
+      nodes {
+        id
+        identifier
+        title
+        description
+        priority
+        state {
+          name
+        }
+        branchName
+        url
+        assignee {
+          id
+        }
+        labels {
+          nodes {
+            name
+          }
+        }
+        inverseRelations(first: $relationFirst) {
+          nodes {
+            type
+            issue {
+              id
+              identifier
+              state {
+                name
+              }
+            }
+          }
+        }
+        createdAt
+        updatedAt
+      }
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
+    }
+  }
+  """
+
   @query_by_ids """
   query SymphonyLinearIssuesById($ids: [ID!]!, $first: Int!, $relationFirst: Int!) {
     issues(filter: {id: {in: $ids}}, first: $first) {
@@ -117,7 +162,7 @@ defmodule SymphonyElixir.Linear.Client do
 
       true ->
         with {:ok, assignee_filter} <- routing_assignee_filter() do
-          do_fetch_by_states(project_slug, tracker.active_states, assignee_filter)
+          do_fetch_by_states(project_slug, tracker.active_states, normalize_labels(tracker.labels), assignee_filter)
         end
     end
   end
@@ -140,7 +185,7 @@ defmodule SymphonyElixir.Linear.Client do
           {:error, :missing_linear_project_slug}
 
         true ->
-          do_fetch_by_states(project_slug, normalized_states, nil)
+          do_fetch_by_states(project_slug, normalized_states, normalize_labels(tracker.labels), nil)
       end
     end
   end
@@ -236,25 +281,47 @@ defmodule SymphonyElixir.Linear.Client do
     end
   end
 
-  defp do_fetch_by_states(project_slug, state_names, assignee_filter) do
-    do_fetch_by_states_page(project_slug, state_names, assignee_filter, nil, [])
+  @doc false
+  @spec fetch_candidate_issues_for_test(
+          String.t(),
+          [String.t()],
+          [String.t()],
+          (String.t(), map() -> {:ok, map()} | {:error, term()})
+        ) :: {:ok, [Issue.t()]} | {:error, term()}
+  def fetch_candidate_issues_for_test(project_slug, state_names, label_names, graphql_fun)
+      when is_binary(project_slug) and is_list(state_names) and is_list(label_names) and
+             is_function(graphql_fun, 2) do
+    do_fetch_by_states(project_slug, state_names, normalize_labels(label_names), nil, graphql_fun)
   end
 
-  defp do_fetch_by_states_page(project_slug, state_names, assignee_filter, after_cursor, acc_issues) do
-    with {:ok, body} <-
-           graphql(@query, %{
-             projectSlug: project_slug,
-             stateNames: state_names,
-             first: @issue_page_size,
-             relationFirst: @issue_page_size,
-             after: after_cursor
-           }),
-         {:ok, issues, page_info} <- decode_linear_page_response(body, assignee_filter) do
+  defp do_fetch_by_states(project_slug, state_names, label_names, assignee_filter) do
+    do_fetch_by_states(project_slug, state_names, label_names, assignee_filter, &graphql/2)
+  end
+
+  defp do_fetch_by_states(project_slug, state_names, label_names, assignee_filter, graphql_fun)
+       when is_list(label_names) and is_function(graphql_fun, 2) do
+    context = %{
+      project_slug: project_slug,
+      state_names: state_names,
+      label_names: label_names,
+      assignee_filter: assignee_filter,
+      graphql_fun: graphql_fun
+    }
+
+    do_fetch_by_states_page(context, nil, [])
+  end
+
+  defp do_fetch_by_states_page(context, after_cursor, acc_issues) do
+    {query, variables} =
+      build_by_states_query(context.project_slug, context.state_names, context.label_names, after_cursor)
+
+    with {:ok, body} <- context.graphql_fun.(query, variables),
+         {:ok, issues, page_info} <- decode_linear_page_response(body, context.assignee_filter) do
       updated_acc = prepend_page_issues(issues, acc_issues)
 
       case next_page_cursor(page_info) do
         {:ok, next_cursor} ->
-          do_fetch_by_states_page(project_slug, state_names, assignee_filter, next_cursor, updated_acc)
+          do_fetch_by_states_page(context, next_cursor, updated_acc)
 
         :done ->
           {:ok, finalize_paginated_issues(updated_acc)}
@@ -264,6 +331,38 @@ defmodule SymphonyElixir.Linear.Client do
       end
     end
   end
+
+  defp build_by_states_query(project_slug, state_names, [], after_cursor) do
+    {@query,
+     %{
+       projectSlug: project_slug,
+       stateNames: state_names,
+       first: @issue_page_size,
+       relationFirst: @issue_page_size,
+       after: after_cursor
+     }}
+  end
+
+  defp build_by_states_query(project_slug, state_names, label_names, after_cursor) when label_names != [] do
+    {@query_with_labels,
+     %{
+       projectSlug: project_slug,
+       stateNames: state_names,
+       labelNames: label_names,
+       first: @issue_page_size,
+       relationFirst: @issue_page_size,
+       after: after_cursor
+     }}
+  end
+
+  defp normalize_labels(labels) when is_list(labels) do
+    labels
+    |> Enum.map(&to_string/1)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.uniq()
+  end
+
+  defp normalize_labels(_labels), do: []
 
   defp prepend_page_issues(issues, acc_issues) when is_list(issues) and is_list(acc_issues) do
     Enum.reverse(issues, acc_issues)
